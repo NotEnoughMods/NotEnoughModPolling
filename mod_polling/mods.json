@@ -534,7 +534,7 @@
         "active": true,
         "curse": {
             "id": "79616",
-            "regex": "[Dd]ecocraft-(?P<version>[0-9]+(?:\\.[0-9]+)+)(?:-beta)?[_-](?P<mc>[0-9]+(?:\\.[0-9]+)+)(?:-(?:(?:neo)?forge|fabric|slim))?\\.jar"
+            "regex": "[Dd]ecocraft-(?:megapack-)?(?P<version>[0-9]+(?:\\.[0-9]+)+)(?:-fabric-neoforge|(?:-beta)?[_-](?P<mc>[0-9]+(?:\\.[0-9]+)+)(?:-(?:(?:neo)?forge|fabric|slim))?)\\.jar"
         }
     },
     "ImmersiveEngineering": {
