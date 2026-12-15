@@ -2,7 +2,7 @@ default_install_hook_types: [commit-msg]
 
 repos:
   - repo: https://github.com/compilerla/conventional-pre-commit
-    rev: 5c3f3c61b143a94e9ab5d767ff4d0dc9d6801aa3  # v4.3.0
+    rev: 33b50eb042bee26eac0ee96ad84aa9c1b4dccdd8  # v4.5.0
     hooks:
       - id: conventional-pre-commit
         stages: [commit-msg]
