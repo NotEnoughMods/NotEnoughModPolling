@@ -67,6 +67,7 @@ CURRENT_CURSE_FILENAMES = (
     ("CookingForBlockheads", "1.20.6-cookingforblockheads-fabric-1.20.6-19.0.2.jar", "19.0.2"),
     ("DeathCounter", "DeathCounter-1.21.5-NeoForge-1.4.0.jar", "1.4.0"),
     ("Decocraft", "decocraft-megapack-1.0.1-fabric-neoforge.jar", "1.0.1"),
+    ("Decocraft", "decocraft-4.0.3-26.1-26.1.2-fabric.jar", "4.0.3"),
     ("Ding", "Ding-1.21.5-NeoForge-1.5.0.jar", "1.5.0"),
     ("ForgeMultipart", "CBMultipart-1.20.1-3.3.0.159-universal.jar", "3.3.0.159"),
     ("HardcoreQuestingMode", "HQM-1.20.6-5.19.0-fabric.jar", "5.19.0"),
