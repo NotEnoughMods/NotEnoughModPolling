@@ -4,7 +4,7 @@ import importlib
 import logging
 import shlex
 import textwrap
-from collections import namedtuple
+from collections import Counter, namedtuple
 
 from command_router import Permission, command, subcommand
 from mod_polling import poller
@@ -82,9 +82,10 @@ DRAIN_TASK_NAME = "NEMP_DRAIN"
 FailedModEntry = namedtuple("FailedModEntry", "name exception")
 
 
-async def _poll_single_mod(the_poller, mod_name):
+async def _poll_single_mod(the_poller, mod_name, cycle):
     """Poll a single mod, returning (poll_results, failed)."""
-    statuses, exception = await the_poller.check_mod(mod_name)
+    with cycle.activate():
+        statuses, exception = await the_poller.check_mod(mod_name)
     if exception:
         return ([], [FailedModEntry(name=mod_name, exception=exception)])
     return ([(mod_name, statuses)], [])
@@ -158,11 +159,13 @@ async def polling_task(handle, _pipe):
     sleep_time = handle.base["poll_time"]
 
     staff_channel = the_poller.config.get("irc", {}).get("staff_channel")
+    outages = {}
 
     while True:
         try:
+            cycle = poller.PollCycle(outages)
             coros = [
-                _poll_single_mod(the_poller, mod_name)
+                _poll_single_mod(the_poller, mod_name, cycle)
                 for mod_name, mod_info in the_poller.mods.items()
                 if mod_info["active"]
             ]
@@ -192,7 +195,8 @@ async def polling_task(handle, _pipe):
                     )
 
             # --- Failed mods tracking ---
-            current_troubled_mods = list(plugin.troubled_mods.keys())
+            current_troubled_mods = set(plugin.troubled_mods)
+            suspended = Counter()
             completely_failed_mods = []
 
             for item in failed:  # type: FailedModEntry
@@ -201,6 +205,11 @@ async def polling_task(handle, _pipe):
 
                 mod_name = item.name
                 exception = item.exception
+
+                if exception in cycle.suspended:
+                    suspended[cycle.suspended[exception]] += 1
+                    current_troubled_mods.discard(mod_name)
+                    continue
 
                 if isinstance(exception, (poller.NEMPException,)):
                     nemp_logger.debug(f"Mod {mod_name} got a {type(exception).__name__}, failing immediately")
@@ -237,6 +246,29 @@ async def polling_task(handle, _pipe):
                                 mod_name,
                                 MAX_POLL_FAILURES,
                             )
+
+            for host, count in cycle.recovered.items():
+                message = f"{host} is responding again. Resuming polling for {count} mods."
+                nemp_logger.info("%s", message)
+                if staff_channel:
+                    await router.send_message(staff_channel, message)
+
+            for host in cycle.blocked:
+                already_out = host in outages
+                outages[host] = suspended[host]
+                if already_out:
+                    continue
+                message = (
+                    f"{host} appears unavailable after {poller.HOST_FAILURE_LIMIT} consecutive failures. "
+                    f"Suspended polling for {suspended[host]} mods. Retrying next cycle."
+                )
+                nemp_logger.warning("%s", message)
+                if staff_channel:
+                    await router.send_message(staff_channel, message)
+
+            for host in list(outages):
+                if host not in cycle.blocked:
+                    del outages[host]
 
             the_poller.build_html()
 

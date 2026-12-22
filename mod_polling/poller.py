@@ -4,6 +4,7 @@ import json
 import logging
 import re
 import urllib.parse
+from contextvars import ContextVar
 from datetime import UTC, datetime
 from xml.etree import ElementTree
 
@@ -26,6 +27,67 @@ class InvalidVersion(NEMPException):
 
 MAX_FETCH_ATTEMPTS = 3
 RETRY_AFTER_FALLBACK_CAP = 60.0
+HOST_FAILURE_LIMIT = 5
+_current_cycle = ContextVar("poll_cycle", default=None)
+
+
+class RateLimited(Exception):
+    pass
+
+
+class _HostSuspended(Exception):
+    pass
+
+
+class PollCycle:
+    """Track only scheduled requests, not concurrent manual checks or startup traffic."""
+
+    def __init__(self, outages):
+        self.outages = outages
+        self.streaks = {}
+        self.blocked = set()
+        self.suspended = {}
+        self.recovered = {}
+
+    def activate(self):
+        return _current_cycle.set(self)
+
+    @contextlib.contextmanager
+    def request(self, host):
+        if host in self.blocked:
+            error = _HostSuspended(host)
+            self.suspended[error] = host
+            raise error
+
+        try:
+            yield
+        except (TimeoutError, aiohttp.ClientConnectionError, aiohttp.ClientPayloadError, RateLimited) as error:
+            self._failure(host, error)
+            raise
+        except aiohttp.ClientResponseError as error:
+            if 500 <= error.status < 600:
+                self._failure(host, error)
+            else:
+                self._reachable(host)
+            raise
+        except NEMPException, ValueError:
+            # A mod-specific HTTP error or invalid JSON still proves reachability.
+            self._reachable(host)
+            raise
+        else:
+            self._reachable(host)
+
+    def _reachable(self, host):
+        self.streaks.pop(host, None)
+        if host in self.outages:
+            self.recovered[host] = self.outages.pop(host)
+
+    def _failure(self, host, error):
+        streak = self.streaks.setdefault(host, [])
+        streak.append(error)
+        if host in self.outages or len(streak) >= HOST_FAILURE_LIMIT:
+            self.blocked.add(host)
+            self.suspended.update(dict.fromkeys(streak, host))
 
 
 def _retry_after_seconds(value: str | None) -> float | None:
@@ -74,51 +136,60 @@ class ModPoller:
         lock = self._host_locks[host] if ratelimit else contextlib.nullcontext()
 
         async with lock:
-            for attempt in range(MAX_FETCH_ATTEMPTS):
-                delay = None
-                async with self.session.get(url, timeout=aiohttp.ClientTimeout(total=timeout), **kwargs) as response:
-                    if response.status == 429:
-                        if attempt == MAX_FETCH_ATTEMPTS - 1:
+            cycle = _current_cycle.get()
+            max_attempts = 1 if cycle and host in cycle.outages else MAX_FETCH_ATTEMPTS
+            with cycle.request(host) if cycle else contextlib.nullcontext():
+                return await self._fetch_locked(url, host, timeout, decode_json, ratelimit, max_attempts, kwargs)
+
+    async def _fetch_locked(self, url, host, timeout, decode_json, ratelimit, max_attempts, kwargs):
+        for attempt in range(max_attempts):
+            delay = None
+            async with self.session.get(url, timeout=aiohttp.ClientTimeout(total=timeout), **kwargs) as response:
+                if response.status == 429:
+                    if attempt == max_attempts - 1:
+                        if max_attempts == 1:
+                            logger.warning("Got HTTP 429 for %s; giving up", url)
+                        else:
                             logger.warning(
                                 "Got HTTP 429 for %s and exhausted %d attempts; giving up",
                                 url,
-                                MAX_FETCH_ATTEMPTS,
+                                max_attempts,
                             )
-                            raise NEMPException(f"HTTP 429 for {url}")
-                        delay = _retry_after_seconds(response.headers.get("Retry-After"))
-                        if delay is None:
-                            delay = min(self._host_delay * (2**attempt), RETRY_AFTER_FALLBACK_CAP)
-                        logger.info(
-                            "Got HTTP 429 for %s; sleeping %.1fs before retry (attempt %d/%d)",
+                        raise RateLimited(f"HTTP 429 for {url}")
+                    delay = _retry_after_seconds(response.headers.get("Retry-After"))
+                    if delay is None:
+                        delay = min(self._host_delay * (2**attempt), RETRY_AFTER_FALLBACK_CAP)
+                    logger.info(
+                        "Got HTTP 429 for %s; sleeping %.1fs before retry (attempt %d/%d)",
+                        url,
+                        delay,
+                        attempt + 1,
+                        max_attempts,
+                    )
+                elif 400 <= response.status < 500:
+                    if response.status == 404 and host == "api.cfwidget.com":
+                        body = await response.text()
+                        logger.warning(
+                            "CFWidget returned HTTP 404 for %s: %s",
                             url,
-                            delay,
-                            attempt + 1,
-                            MAX_FETCH_ATTEMPTS,
+                            json.dumps({"headers": dict(response.headers), "body": body}),
                         )
-                    elif 400 <= response.status < 500:
-                        if response.status == 404 and host == "api.cfwidget.com":
-                            body = await response.text()
-                            logger.warning(
-                                "CFWidget returned HTTP 404 for %s: %s",
-                                url,
-                                json.dumps({"headers": dict(response.headers), "body": body}),
-                            )
-                        raise NEMPException(f"HTTP {response.status} for {url}")
+                    raise NEMPException(f"HTTP {response.status} for {url}")
+                else:
+                    response.raise_for_status()
+
+                    if decode_json:
+                        result = await response.json(content_type=None)
                     else:
-                        response.raise_for_status()
+                        result = await response.text()
 
-                        if decode_json:
-                            result = await response.json(content_type=None)
-                        else:
-                            result = await response.text()
+                    if ratelimit:
+                        await asyncio.sleep(self._host_delay)
+                    return result
 
-                        if ratelimit:
-                            await asyncio.sleep(self._host_delay)
-                        return result
-
-                # Outside response context (socket returned to pool); only
-                # reached via the 429 branch above, which always sets `delay`.
-                await asyncio.sleep(delay)
+            # Outside response context (socket returned to pool); only
+            # reached via the 429 branch above, which always sets `delay`.
+            await asyncio.sleep(delay)
 
     async def fetch_json(self, *args, **kwargs):
         return await self.fetch_page(*args, decode_json=True, **kwargs)
@@ -708,6 +779,8 @@ class ModPoller:
                     statuses.append(status)
 
             return (statuses, None)
+        except _HostSuspended as e:
+            return ([], e)
         except Exception as e:
             logger.exception("%s failed to be polled", mod)
             return ([], e)  # an exception was raised, so we return a True

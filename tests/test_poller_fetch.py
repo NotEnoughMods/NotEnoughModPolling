@@ -8,7 +8,7 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 
-from mod_polling.poller import NEMPException
+from mod_polling.poller import NEMPException, RateLimited
 
 
 class _ScriptedServer:
@@ -200,7 +200,7 @@ class TestFetchPageRetryAfter:
         )
         with (
             patch("mod_polling.poller.asyncio.sleep", new_callable=AsyncMock),
-            pytest.raises(NEMPException, match="HTTP 429"),
+            pytest.raises(RateLimited, match="HTTP 429"),
         ):
             await poller_with_session.fetch_page(url)
 
@@ -214,7 +214,7 @@ class TestFetchPageRetryAfter:
         with (
             patch("mod_polling.poller.asyncio.sleep", new_callable=AsyncMock),
             caplog.at_level("WARNING", logger="mod_polling.poller"),
-            pytest.raises(NEMPException),
+            pytest.raises(RateLimited),
         ):
             await poller_with_session.fetch_page(url)
         matching = [
