@@ -222,7 +222,7 @@
         "active": true,
         "curse": {
             "id": "64760",
-            "regex": "SecurityCraft[ _]v?(?P<version>.+?)(?:[ _]for[ _][0-9.]+)?(?:\\.(?:jar|zip)|$)"
+            "regex": "SecurityCraft[ _-]v?(?P<version>.+?)(?:[ _]for[ _][0-9.]+)?(?:\\.(?:jar|zip)|$)"
         }
     },
     "GravestoneMod": {
